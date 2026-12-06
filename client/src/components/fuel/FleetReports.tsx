@@ -86,9 +86,7 @@ export const FleetReports: React.FC<FleetReportsProps> = ({
     const link = document.createElement('a');
     link.href = url;
     link.setAttribute('download', `fleet-report-${reportType}-${new Date().toISOString().split('T')[0]}.csv`);
-    document.body.appendChild(link);
     link.click();
-    document.body.removeChild(link);
     URL.revokeObjectURL(url);
 
     console.log('CSV export started!');
