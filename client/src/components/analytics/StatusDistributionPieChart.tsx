@@ -89,14 +89,7 @@ function StatusDistributionPieChart({ status_breakdown }: StatusDistributionPieC
                   key={status}
                   d={create_path(percentage)}
                   fill={get_status_color(status)}
-                  className="transition-all duration-300 hover:opacity-80 hover:scale-105 transform origin-center"
-                  style={{ cursor: 'pointer' }}
-                  onMouseEnter={(e) => {
-                    e.currentTarget.style.filter = 'brightness(1.1)';
-                  }}
-                  onMouseLeave={(e) => {
-                    e.currentTarget.style.filter = 'brightness(1)';
-                  }}
+                  className="cursor-pointer transition-all duration-300 hover:opacity-80 hover:scale-105 hover:brightness-110 transform origin-center"
                 />
               ))}
             </svg>

@@ -3,6 +3,11 @@ import AuthService from './AuthService';
 import { log } from "../utils/logger.js";
 import { ErrorType } from '@shared/types';
 import config from '../config';
+import {
+  SESSION_COUNTDOWN_END_EVENT,
+  SESSION_COUNTDOWN_EVENT,
+  type SessionCountdownDetail,
+} from '../lib/sessionExpiryEvents';
 import type { 
   ApiRequestConfig, 
   ApiError, 
@@ -558,12 +563,12 @@ export class ApiClient {
       log.dev(`[ApiClient] Performing graceful logout: ${reason}`);
 
       // Show countdown warning before logout
-      this.showCountdownWarning(reason);
+      this.emitSessionCountdown(reason, 3);
 
       // Countdown for 3 seconds
       for (let i = 3; i > 0; i--) {
         await this.sleep(1000);
-        this.updateCountdownMessage(i);
+        this.emitSessionCountdown(reason, Math.max(i - 1, 1));
       }
 
       // Clear authentication state
@@ -577,7 +582,7 @@ export class ApiClient {
       this.refreshAttemptTimestamp = 0;
 
       // Hide countdown notification
-      this.hideCountdownNotification();
+      this.endSessionCountdown();
 
       // Only redirect to login page if we're not already on the login page
       if (!window.location.pathname.includes('/login')) {
@@ -627,82 +632,20 @@ export class ApiClient {
   }
 
   /**
-   * Show countdown warning notification
+   * Tell the UI to show (or update) the session-expiry countdown.
+   * Rendering lives in SessionExpiryNotice; this only dispatches an event.
    */
-  private showCountdownWarning(reason: string): void {
-    try {
-      // Create a countdown notification element
-      const notification = document.createElement('div');
-      notification.id = 'logout-countdown-notification';
-      notification.style.cssText = `
-        position: fixed;
-        top: 20px;
-        right: 20px;
-        background: #dc2626;
-        color: white;
-        padding: 16px 20px;
-        border-radius: 8px;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
-        z-index: 9999;
-        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-        font-size: 14px;
-        max-width: 300px;
-        animation: slideIn 0.3s ease-out;
-      `;
-
-      // Add CSS animation
-      const style = document.createElement('style');
-      style.textContent = `
-        @keyframes slideIn {
-          from { transform: translateX(100%); opacity: 0; }
-          to { transform: translateX(0); opacity: 1; }
-        }
-      `;
-      document.head.appendChild(style);
-
-      notification.innerHTML = `
-        <div style="font-weight: 600; margin-bottom: 4px;">Session Expiring</div>
-        <div style="margin-bottom: 8px;">${reason}</div>
-        <div style="font-size: 12px; opacity: 0.9;">Logging out in <span id="countdown-timer">3</span> seconds...</div>
-      `;
-
-      document.body.appendChild(notification);
-    } catch (error) {
-      console.error('[ApiClient] Failed to show countdown warning:', error);
-    }
+  private emitSessionCountdown(reason: string, seconds: number): void {
+    window.dispatchEvent(
+      new CustomEvent<SessionCountdownDetail>(SESSION_COUNTDOWN_EVENT, { detail: { reason, seconds } })
+    );
   }
 
   /**
-   * Update countdown timer
+   * Tell the UI to hide the session-expiry countdown.
    */
-  private updateCountdownMessage(seconds: number): void {
-    try {
-      const timerElement = document.getElementById('countdown-timer');
-      if (timerElement) {
-        timerElement.textContent = seconds.toString();
-      }
-    } catch (error) {
-      console.error('[ApiClient] Failed to update countdown message:', error);
-    }
-  }
-
-  /**
-   * Hide countdown notification
-   */
-  private hideCountdownNotification(): void {
-    try {
-      const notification = document.getElementById('logout-countdown-notification');
-      if (notification) {
-        notification.style.animation = 'slideIn 0.3s ease-out reverse';
-        setTimeout(() => {
-          if (notification.parentNode) {
-            notification.parentNode.removeChild(notification);
-          }
-        }, 300);
-      }
-    } catch (error) {
-      console.error('[ApiClient] Failed to hide countdown notification:', error);
-    }
+  private endSessionCountdown(): void {
+    window.dispatchEvent(new Event(SESSION_COUNTDOWN_END_EVENT));
   }
 
   /**

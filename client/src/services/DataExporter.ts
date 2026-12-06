@@ -373,11 +373,8 @@ export class DataExporter {
     const link = document.createElement('a');
     link.href = url;
     link.download = filename;
-    link.style.display = 'none';
 
-    document.body.appendChild(link);
     link.click();
-    document.body.removeChild(link);
 
     // Clean up the URL object
     setTimeout(() => URL.revokeObjectURL(url), 100);
