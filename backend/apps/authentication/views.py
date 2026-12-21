@@ -19,7 +19,7 @@ from .serializers import (
 from .models import RiderAccount, Homebase, RiderHomebaseAssignment, VehicleChangeRequest
 from django.utils import timezone
 from django.conf import settings
-from utils.pops_client import pops_client, get_user_pops_token
+from utils.pops_client import PopsPermissionDenied, pops_client, get_user_pops_token
 import bcrypt
 
 logger = logging.getLogger(__name__)
@@ -1265,14 +1265,21 @@ def approve_user(request, user_id):
             }, status=status.HTTP_404_NOT_FOUND)
 
         if kind == 'rider':
+            # A rider PIA does not have yet must be added there; PIA lets only its Admins do that.
+            from utils.pops_rider_sync import PopsRiderSyncService
+            if request.user.access_token:
+                try:
+                    PopsRiderSyncService.sync_rider_to_pops(account, request.user.access_token)
+                except PopsPermissionDenied:
+                    # 400, not 403: the screen replaces every 403 with a generic sentence.
+                    return Response({
+                        'success': False,
+                        'message': 'Rider not approved: you do not have access. Only a PIA Admin can add a rider to PIA.'
+                    }, status=status.HTTP_400_BAD_REQUEST)
+
             account.is_approved = True
             account.is_active = True
             account.save()
-
-            # Sync to POPS if manager has an access token
-            from utils.pops_rider_sync import PopsRiderSyncService
-            if request.user.access_token:
-                PopsRiderSyncService.sync_rider_to_pops(account, request.user.access_token)
 
             return Response({
                 'success': True,
@@ -1559,8 +1566,14 @@ def pops_create_rider(request):
     
     try:
         # Create rider in POPS
-        created_rider = pops_client.create_rider(rider_data, access_token)
-        
+        try:
+            created_rider = pops_client.create_rider(rider_data, access_token)
+        except PopsPermissionDenied as denied:
+            return Response({
+                'success': False,
+                'message': f'Rider not created: you do not have access. {denied}'
+            }, status=status.HTTP_400_BAD_REQUEST)
+
         if created_rider is None:
             return Response({
                 'success': False,

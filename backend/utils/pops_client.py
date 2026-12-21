@@ -9,6 +9,10 @@ from django.conf import settings
 logger = logging.getLogger(__name__)
 
 
+class PopsPermissionDenied(Exception):
+    """POPS refused the action for this person's login (403)."""
+
+
 class PopsAPIClient:
     """Client for interacting with POPS API"""
     
@@ -505,9 +509,12 @@ class PopsAPIClient:
             response = self.session.post(url, json=rider_data, headers=headers, timeout=30)
             if response.status_code in [200, 201]:
                 return response.json()
-            else:
-                logger.error(f"POPS create rider failed: {response.status_code} - {response.text}")
-                return None
+            if response.status_code == 403:
+                raise PopsPermissionDenied("Only a PIA Admin can add riders to PIA.")
+            logger.error(f"POPS create rider failed: {response.status_code} - {response.text}")
+            return None
+        except PopsPermissionDenied:
+            raise
         except Exception as e:
             logger.error(f"POPS create rider error: {e}")
             return None
