@@ -5,7 +5,7 @@ Handles syncing rider accounts to POPS when approved
 import logging
 from typing import Optional, Dict, Any
 from apps.authentication.models import RiderAccount
-from utils.pops_client import pops_client
+from utils.pops_client import PopsPermissionDenied, pops_client
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +88,8 @@ class PopsRiderSyncService:
                 rider.save()
                 return None
                 
+        except PopsPermissionDenied:
+            raise
         except Exception as e:
             logger.error(f"POPS rider sync error for {rider.rider_id}: {e}", exc_info=True)
             rider.synced_to_pops = False
