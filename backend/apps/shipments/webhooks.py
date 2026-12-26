@@ -10,12 +10,32 @@ from django.views.decorators.csrf import csrf_exempt
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from apps.authentication.jwt_auth import CookieJWTAuthentication
 from .api_key_auth import APIKeyAuthentication
-from .pops_order_receiver import receive_order_from_pops, update_shipment_status_from_pops
+from .pops_order_receiver import (
+    RiderChangeRefused,
+    receive_order_from_pops,
+    update_shipment_status_from_pops,
+)
 
 logger = logging.getLogger(__name__)
 
 # Inbound webhooks accept either an x-api-key (integration partners) or a JWT/cookie.
 _WEBHOOK_AUTH = [APIKeyAuthentication, CookieJWTAuthentication, JWTAuthentication]
+
+
+def _may_change_rider(request):
+    """Only PIA (its API key) or a manager may move a job to another rider, as in the change-rider action."""
+    if request is None:
+        return False
+    if getattr(request, 'api_key_source', None):
+        return True
+    from .views import _is_manager_user
+    return _is_manager_user(request.user)
+
+
+def _clean_order_data(order_data, request):
+    """Drop PIA's own id (RiderPro makes its own) and a rider-change mark the caller may not use."""
+    dropped = {'id'} if _may_change_rider(request) else {'id', 'riderChange'}
+    return {k: v for k, v in order_data.items() if k not in dropped}
 
 
 def _process_batch_shipments(shipments_data, request=None):
@@ -66,7 +86,7 @@ def _process_batch_shipments(shipments_data, request=None):
             
             # Remove 'id' field from shipment_data to prevent it from being used
             # RiderPro will generate its own shipment ID
-            shipment_data_clean = {k: v for k, v in shipment_data.items() if k != 'id'}
+            shipment_data_clean = _clean_order_data(shipment_data, request)
             
             # Process the shipment
             api_source = getattr(request, 'api_key_source', None) if request else None
@@ -86,6 +106,9 @@ def _process_batch_shipments(shipments_data, request=None):
                 results['failed'] += 1
                 logger.error(error_msg)
                 
+        except RiderChangeRefused as e:
+            results['errors'].append(f"Shipment {i+1} (orderId: {order_id}): {e}")
+            results['failed'] += 1
         except Exception as e:
             error_msg = f"Shipment {i+1}: Error processing - {str(e)}"
             results['errors'].append(error_msg)
@@ -191,7 +214,7 @@ def receive_order_webhook(request):
         # Remove 'id' field from order_data to prevent it from being used
         # RiderPro will generate its own shipment ID
         # But preserve 'orderId' which is what we need
-        order_data_clean = {k: v for k, v in order_data.items() if k != 'id'}
+        order_data_clean = _clean_order_data(order_data, request)
         
         # Receive order and create shipment
         shipment = receive_order_from_pops(
@@ -212,6 +235,8 @@ def receive_order_webhook(request):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
             
+    except RiderChangeRefused as e:
+        return Response({'success': False, 'message': str(e)}, status=status.HTTP_400_BAD_REQUEST)
     except Exception as e:
         logger.error(f"Webhook error: {e}", exc_info=True)
         return Response(
