@@ -4,12 +4,67 @@ Handles receiving orders from POPS and creating shipments in RiderPro
 """
 import logging
 from typing import Optional, Dict, Any
+from django.db import transaction
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from .models import Shipment
 from .services import ShipmentStatusService
 
 logger = logging.getLogger(__name__)
+
+# A rider can be changed only before the first rider has the goods.
+RIDER_CHANGE_STATUSES = ('Initiated', 'Assigned')
+
+
+class RiderChangeRefused(Exception):
+    """PIA asked to move a shipment to another rider and RiderPro said no. The text is shown in PIA."""
+
+
+def change_rider_from_pops(shipment_id, new_employee_id, api_source=None):
+    """Move a shipment RiderPro already holds to the rider PIA now names.
+
+    Same rules as the manager's change-rider action: only while Initiated or Assigned,
+    only to an active, approved rider. PIA is the source here, so nothing is synced back.
+    Raises RiderChangeRefused with the reason when the change is not allowed.
+    """
+    from apps.authentication.models import RiderAccount
+    from .views import _reseat_dispatch_sequence_on_reassign
+
+    with transaction.atomic():
+        shipment = Shipment.objects.select_for_update().get(id=shipment_id)
+        old_employee_id = shipment.employee_id
+        if old_employee_id == new_employee_id:
+            return shipment
+        if shipment.status not in RIDER_CHANGE_STATUSES:
+            raise RiderChangeRefused(
+                f'Cannot change rider. Shipment is already {shipment.status} in RiderPro.'
+            )
+        if not RiderAccount.objects.filter(
+            rider_id=new_employee_id, is_active=True, is_approved=True
+        ).exists():
+            raise RiderChangeRefused(
+                f'Rider with ID "{new_employee_id}" not found or not approved in RiderPro.'
+            )
+        shipment.employee_id = new_employee_id
+        shipment.status = 'Assigned'
+        _reseat_dispatch_sequence_on_reassign(shipment, new_employee_id)
+        shipment._suppress_callback = True  # the change came from PIA: do not echo it back
+        shipment.save()
+        ShipmentStatusService.create_event(
+            shipment=shipment,
+            event_type='assignment',
+            metadata={
+                'old_employee_id': old_employee_id,
+                'new_employee_id': new_employee_id,
+                'source': 'pops',
+                'api_source': api_source,
+            },
+            triggered_by='pops_system',
+        )
+    logger.info(
+        f"Rider changed from PIA for shipment {shipment.id}: {old_employee_id} -> {new_employee_id}"
+    )
+    return shipment
 
 
 def receive_order_from_pops(
@@ -38,6 +93,9 @@ def receive_order_from_pops(
         # Check if shipment already exists for this order
         existing_shipment = Shipment.objects.filter(pops_order_id=order_id).first()
         if existing_shipment:
+            # Only a send PIA marks as a rider change moves the job; any other repeat is ignored as before.
+            if order_data.get('riderChange') and employee_id and employee_id not in ('N/A', 'unassigned'):
+                return change_rider_from_pops(existing_shipment.id, str(employee_id), api_source)
             logger.info(f"Shipment already exists for orderId={order_id}, shipment_id={existing_shipment.id}")
             return existing_shipment
         
@@ -144,6 +202,8 @@ def receive_order_from_pops(
         
         return shipment
         
+    except RiderChangeRefused:
+        raise
     except Exception as e:
         logger.error(f"Failed to receive order from POPS: {e}", exc_info=True)
         return None
